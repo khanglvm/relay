@@ -1,5 +1,10 @@
 # Changelog
 
+### 0.28.1
+
+Fixed
+- Update `cross-spawn` from 7.0.6 to 7.1.2 in the npm lockfile to address command injection when spawning Windows batch files. [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+
 ### 0.28.0
 
 Added
