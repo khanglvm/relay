@@ -1,12 +1,12 @@
 // rly share: turn the share links of a running board on or off.
-import { controlUrl, isAlive, loadRunning } from '../store.js';
+import { controlUrl, isRunning, loadRunning } from '../store.js';
 import { CliError } from '../util.js';
 import { mustLoad, printJson } from './io.js';
 
 export async function cmdShare(args) {
   const record = mustLoad(args._[0]);
   const running = loadRunning(record.id);
-  if (!running || !isAlive(running.pid)) {
+  if (!running || !isRunning(running)) {
     throw new CliError(`board "${record.id}" is not running. Use \`rly reopen ${record.id} --detach\` first.`, 5);
   }
   let role = args.all ? 'all' : args.role;

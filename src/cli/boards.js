@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { openUrl } from '../open.js';
 import { assertSpecReady, normalizeSpec, questionFromInline } from '../spec/index.js';
-import { HOME, boardFileRoots, controlUrl, createBoard, deleteBoard, isAlive, listBoards, listRunning, loadBoard, loadRunning, removeRunning, saveBoard } from '../store.js';
+import { HOME, boardFileRoots, controlUrl, createBoard, deleteBoard, isRunning, listBoards, listRunning, loadBoard, loadRunning, saveBoard } from '../store.js';
 import { CliError, pollFor } from '../util.js';
 import { cliFileRoots, mustLoad, parseJson, printJson, readFileOrThrow, readStdin, runOrDetach } from './io.js';
 
@@ -86,9 +86,9 @@ export async function cmdReopen(args) {
     seedAgentReplies(record, replies);
   }
   const running = loadRunning(record.id);
-  if (running && isAlive(running.pid)) {
-    if (!running.link) openUrl(running.url);
-    printJson({ status: 'open', boardId: record.id, url: running.url, note: running.link ? 'already running' : 'already running — browser re-opened' });
+  if (running && isRunning(running)) {
+    if (!running.link && args.open !== false) openUrl(running.url);
+    printJson({ status: 'open', boardId: record.id, url: running.url, note: running.link || args.open === false ? 'already running' : 'already running — browser re-opened' });
     return 0;
   }
   // Reuse the board's last port (unless the user forced one) so a tab still open
@@ -107,7 +107,7 @@ export async function cmdReopen(args) {
 export async function cmdRescue(args) {
   const record = mustLoad(args._[0]);
   const running = loadRunning(record.id);
-  if (running && isAlive(running.pid)) {
+  if (running && isRunning(running)) {
     if (args.open && !running.link) openUrl(running.url);
     printJson({
       status: 'open',
@@ -154,7 +154,7 @@ export async function cmdUpdate(args) {
   const record = loadBoard(id);
   if (!record) throw new CliError(`board "${id}" not found. See \`rly history\`.`, 5);
   const running = loadRunning(id);
-  if (!running || !isAlive(running.pid)) {
+  if (!running || !isRunning(running)) {
     throw new CliError(`board "${id}" is not running — \`rly reopen ${id}\` to serve it, then update.`, 5);
   }
 
@@ -249,15 +249,14 @@ export async function cmdStop(args) {
     const id = args._[0];
     if (!id) throw new CliError('usage: rly stop <board-id> | rly stop --all');
     const info = loadRunning(id);
-    if (!info || !isAlive(info.pid)) {
-      removeRunning(id);
+    if (!info || !isRunning(info)) {
       throw new CliError(`board "${id}" is not running.`, 5);
     }
     targets = [info];
   }
   for (const t of targets) {
     try {
-      process.kill(t.pid, 'SIGTERM');
+      if (isRunning(t)) process.kill(t.pid, 'SIGINT');
     } catch {
       // already gone
     }

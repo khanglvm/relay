@@ -1,5 +1,12 @@
 # Changelog
 
+### 0.28.3
+
+Fixed
+- Relay keeps the original collaborator link when a detached board restarts. Devlink can suspend an idle board and wake it again without cancelling it.
+- Concurrent starts elect one server even after a crash. A stale server cannot overwrite the board, and a reused PID does not count as a running board.
+- A closed output pipe or malformed request no longer takes down an open board. Standalone boards reject cross-origin changes and cannot be framed.
+
 ### 0.28.2
 
 Fixed

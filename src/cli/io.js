@@ -8,7 +8,7 @@ import { linkSetting, loadConfig, serializeLink } from '../link.js';
 import { autoOpenDefault } from '../open.js';
 import { runBoard } from '../server/index.js';
 import { assertSpecReady, questionFromInline } from '../spec/index.js';
-import { HOME, isAlive, loadBoard, loadRunning, saveBoard, saveResultFile } from '../store.js';
+import { HOME, isRunning, loadBoard, loadRunning, saveBoard, saveResultFile } from '../store.js';
 import { CliError, pollFor } from '../util.js';
 import { BIN, DEFAULT_BOARD_TIMEOUT_SEC } from './context.js';
 
@@ -64,6 +64,7 @@ export function runNotifyCmd(cmd, result) {
       stdio: ['pipe', 'ignore', 'ignore'],
     });
     child.on('error', () => {});
+    child.stdin.on('error', () => {});
     try {
       child.stdin.write(JSON.stringify(result));
       child.stdin.end();
@@ -207,7 +208,7 @@ export async function runOrDetach(record, args) {
     // A leftover entry of a dead server is not this server announcing itself.
     const info = await pollFor(() => {
       const running = loadRunning(record.id);
-      return running && isAlive(running.pid) ? running : null;
+      return running && isRunning(running) ? running : null;
     }, startSec * 1000);
     if (!info) throw new CliError(`board ${record.id} failed to start (no server after ${startSec}s).`, 1);
     printJson({

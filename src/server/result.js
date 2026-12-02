@@ -36,6 +36,7 @@ export function runOnResult(cmd, result, { quiet = false } = {}) {
     child.on('error', () => {
       if (!quiet) process.stderr.write(`[relay] --on-result command failed to spawn\n`);
     });
+    child.stdin.on('error', () => {});
     try {
       child.stdin.write(JSON.stringify(result));
       child.stdin.end();

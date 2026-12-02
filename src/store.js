@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { alreadyServing, claimBoard as acquireBoardClaim } from './board-claim.js';
+import { isSameProcess, processIdentity } from './process-identity.js';
 import { pruneBoards, resolveRetentionDays } from './retention.js';
+
+export const isRunning = isSameProcess;
 
 // All state lives under one dir so multiple boards/instances never collide.
 // RLY_HOME override exists for tests and sandboxed agents.
@@ -136,6 +139,9 @@ export function deleteBoard(id) {
   try {
     fs.unlinkSync(boardPath(id));
     try { fs.unlinkSync(path.join(BOARDS_DIR, `${id}.result.json`)); } catch { /* no sidecar */ }
+    for (const file of fs.readdirSync(RUNNING_DIR)) {
+      if (file === `${id}.claim` || file.startsWith(`${id}.claim.`)) fs.rmSync(path.join(RUNNING_DIR, file), { force: true });
+    }
     try { fs.rmSync(artifactDirPath(id), { recursive: true, force: true }); } catch { /* no artifacts */ }
     return true;
   } catch {
@@ -191,40 +197,19 @@ export function removeRunning(id, ownerPid) {
   }
 }
 
-const claimPath = (id) => path.join(RUNNING_DIR, `${id}.claim`);
-
-/**
- * Takes the right to serve a board, so two servers never run one board: a
- * second one would share its record, and stopping either would cancel it.
- * The claim is an exclusive file naming the server's pid; one left by a dead
- * process is taken over.
- * @returns {{ release: () => void }}
- * @throws {Error} when another live process already serves the board
- */
-export function claimBoard(id, pid = process.pid) {
+export function claimBoard(id) {
   ensureDirs();
-  const file = claimPath(id);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      fs.writeFileSync(file, String(pid), { flag: 'wx' });
-      return { release: () => releaseClaim(file, pid) };
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      const holder = Number.parseInt(fs.readFileSync(file, 'utf8'), 10);
-      if (holder === pid) return { release: () => releaseClaim(file, pid) };
-      if (isAlive(holder)) throw new Error(`board ${id} is already served by process ${holder}.`);
-      try { fs.unlinkSync(file); } catch { /* another starter removed it first */ }
-    }
-  }
-  throw new Error(`board ${id} is being started by another process.`);
-}
-
-function releaseClaim(file, pid) {
+  const running = loadRunning(id);
+  if (isRunning(running)) throw alreadyServing(id, running.pid);
+  const legacy = path.join(RUNNING_DIR, `${id}.claim`);
   try {
-    if (Number.parseInt(fs.readFileSync(file, 'utf8'), 10) === pid) fs.unlinkSync(file);
-  } catch {
-    // already gone
+    const pid = Number(fs.readFileSync(legacy, 'utf8'));
+    const startedAt = fs.statSync(legacy).mtime.toISOString();
+    if (isRunning({ pid, startedAt })) throw alreadyServing(id, pid);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
   }
+  return acquireBoardClaim(RUNNING_DIR, id);
 }
 
 // Cross-board UI preferences (e.g. theme). Boards run on random ports, so
@@ -249,18 +234,7 @@ export function savePref(patch) {
  * collected it, as with an app Devlink started and killed) still answers a
  * signal, so it is checked by state and counts as gone.
  */
-export function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  try {
-    return !execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().startsWith('Z');
-  } catch {
-    return true; // no ps (Windows) or the process just exited: the signal check stands
-  }
-}
+export const isAlive = (pid) => Boolean(processIdentity(pid));
 
 export function listRunning() {
   ensureDirs();
@@ -273,16 +247,7 @@ export function listRunning() {
     } catch {
       continue;
     }
-    if (info && isAlive(info.pid)) {
-      out.push(info);
-    } else {
-      // stale entry from a killed process
-      try {
-        fs.unlinkSync(path.join(RUNNING_DIR, f));
-      } catch {
-        // ignore
-      }
-    }
+    if (isRunning(info)) out.push(info);
   }
   out.sort((a, b) => (a.startedAt || '').localeCompare(b.startedAt || ''));
   return out;

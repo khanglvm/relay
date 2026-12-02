@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { processIdentity } from '../process-identity.js';
 import { resolveLink } from '../link.js';
 import { openUrl } from '../open.js';
 import { assertSpecReady, cleanAnswers } from '../spec/index.js';
@@ -21,15 +22,20 @@ import { buildOpenAllowlist, recordFileAccess, resolveLocalPath, respondWithOpen
 // persisted into the board record so `rly wait` / `rly result` can read it
 // from another process.
 export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, quiet = false, keepAliveOnTimeout = false, link = { mode: 'off' } }) {
-  const record = loadBoard(id);
-  if (!record) throw new Error(`board ${id} not found`);
-  const spec = record.spec;
-
-  // One live server per board: the record, the result and the running entry are
-  // shared, so a second server would cancel the first one's board when stopped.
+  if (!loadBoard(id)) throw new Error(`board ${id} not found`);
   const claim = claimBoard(id);
+  const record = loadBoard(id);
+  if (!record) {
+    claim.release();
+    throw new Error(`board ${id} not found`);
+  }
+  const spec = record.spec;
   const releaseClaimOnExit = () => claim.release();
   process.once('exit', releaseClaimOnExit);
+  const saveOwnedBoard = () => {
+    if (!claim.owns()) throw new Error(`board ${id} lost its serving claim`);
+    saveBoard(record);
+  };
 
   // Reopening a finished board: seed the draft from its last submitted answers
   // (so the page prefills them), archive the old result, and go back to "open"
@@ -56,7 +62,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
     // as current and duplicate it into the next final result.
     record.sideReviews = [];
     record.reviewDrafts = {};
-    saveBoard(record);
+    saveOwnedBoard();
   }
 
   // Security: the roots are the ones the board was created under. Nothing a
@@ -182,7 +188,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
       read: { active: activeShares.read === true, token: shareTokens.read },
       updatedAt: new Date().toISOString(),
     };
-    saveBoard(record);
+    saveOwnedBoard();
   };
   let resolveDone;
   const done = new Promise((r) => {
@@ -194,21 +200,28 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
   };
 
   const server = http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url, 'http://localhost');
-    const pathname = reqUrl.pathname;
-    const theme = reqUrl.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
     try {
+      const reqUrl = new URL(req.url, 'http://localhost');
+      const pathname = reqUrl.pathname;
+      const theme = reqUrl.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+      if (req.method === 'POST' || req.method === 'DELETE') {
+        if (!claim.owns() || finished) return sendJson(res, 409, { error: 'board server is no longer accepting changes' });
+        if (!sameOrigin(req, actualPort, [advertisedHost], [publicLink?.origin])) {
+          return sendJson(res, 403, { error: 'cross-origin board changes are not allowed' });
+        }
+      }
       if (req.method === 'GET' && pathname === '/') {
         const access = accessFor(req, reqUrl);
         if (access.role === 'locked') {
-          sendHtml(res, buildLockedPage(record.spec.title));
+          sendHtml(res, buildLockedPage(record.spec.title), { 'content-security-policy': "frame-ancestors 'none'" });
         } else {
           const accessDraftRev = access.role === 'review'
             ? Number(record.reviewDrafts?.[access.reviewSessionId]?.draftRev) || 0
             : draftRev;
-          const headers = access.role === 'review'
-            ? { 'set-cookie': reviewSessionCookie(access.reviewSessionId) }
-            : {};
+          const headers = {
+            'content-security-policy': "frame-ancestors 'none'",
+            ...(access.role === 'review' ? { 'set-cookie': reviewSessionCookie(access.reviewSessionId) } : {}),
+          };
           sendHtml(res, buildPage(record, rev, { access, draftRev: accessDraftRev }), headers);
         }
       } else if (req.method === 'GET' && pathname === '/api/board') {
@@ -279,7 +292,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
         }
         record.spec = next;
         rev++;
-        saveBoard(record);
+        saveOwnedBoard();
         sendJson(res, 200, { ok: true, rev });
       } else if (req.method === 'GET' && pathname === '/kit.js') {
         if (!sendFromDir(res, UI_DIR, 'kit.js', 'application/javascript; charset=utf-8')) {
@@ -425,7 +438,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
           };
         }
         if (access.role !== 'review') record.draftRev = ++draftRev;
-        saveBoard(record);
+        saveOwnedBoard();
         const accessDraftRev = access.role === 'review'
           ? Number(record.reviewDrafts?.[access.reviewSessionId]?.draftRev) || 0
           : draftRev;
@@ -456,7 +469,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
           };
           record.sideReviews = [...(Array.isArray(record.sideReviews) ? record.sideReviews : []), review].slice(-50);
           if (record.reviewDrafts && typeof record.reviewDrafts === 'object') delete record.reviewDrafts[access.reviewSessionId];
-          saveBoard(record);
+          saveOwnedBoard();
           // Deliberately no finish(), record.result write, on-result hook, or
           // server close: a side review never wakes/completes the waiting agent.
           return sendJson(res, 200, {
@@ -467,8 +480,8 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
             message: 'Saved as a reference-only side review. The board still awaits the owner final answer.',
           });
         }
-        sendJson(res, 200, { ok: true });
-        finish({
+        res.setHeader('connection', 'close');
+        const result = finish({
           status: record.spec.questions.length ? 'submitted' : 'acknowledged',
           answers,
           skipped,
@@ -477,6 +490,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
           annotations: sanitizeAnnotations(body.annotations, record.id),
           blockEdits: sanitizeBlockEdits(body.blockEdits),
         });
+        sendJson(res, result ? 200 : 409, result ? { ok: true } : { error: 'board is no longer accepting submissions' });
       } else if (req.method === 'GET' && pathname === '/api/share') {
         if (accessFor(req, reqUrl).role !== 'owner') return sendJson(res, 403, { error: 'only the board owner can manage sharing' });
         const roles = {};
@@ -522,7 +536,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
   // still-open tab reconnects). A board just stopped on that port holds its
   // listening socket through a short close grace, so a stop-then-reopen on the
   // same port can briefly hit EADDRINUSE — retry for ~2s to ride that out before
-  // giving up. Only then fall back to a random free port rather than failing.
+  // giving up. A linked detached server must keep the port in its saved command.
   await new Promise((/** @type {(value?: unknown) => void} */ resolve, reject) => {
     const RETRY_MS = 200;
     const MAX_RETRIES = 10; // ~2s — covers a prior server's ~600ms close grace
@@ -532,8 +546,10 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
         if (allowFallback && e && e.code === 'EADDRINUSE' && p !== 0) {
           if (retries++ < MAX_RETRIES) {
             setTimeout(() => bind(p, true), RETRY_MS); // port freeing up — retry it
+          } else if (keepAliveOnTimeout && link.mode !== 'off') {
+            reject(e);
           } else {
-            bind(0, false); // still busy after retries → random free port
+            bind(0, false);
           }
         } else {
           reject(e);
@@ -546,42 +562,44 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
       });
     };
     bind(port, true);
+  }).catch((err) => {
+    process.removeListener('exit', releaseClaimOnExit);
+    claim.release();
+    throw err;
   });
   actualPort = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
   const localUrl = `http://127.0.0.1:${actualPort}/`;
   url = localUrl;
   try {
     publicLink = await resolveLink(link, actualPort);
+    if (!claim.owns()) throw new Error(`board ${id} lost its serving claim`);
+    const portChanged = record.lastPort !== actualPort;
+    record.lastPort = actualPort;
+    if (publicLink) {
+      activeShares.collab = true;
+      url = shareUrlFor('collab');
+      persistShareState();
+    } else if (portChanged) {
+      saveOwnedBoard();
+    }
+    saveRunning({
+      id: record.id,
+      pid: process.pid,
+      birth: processIdentity(process.pid)?.birth,
+      port: actualPort,
+      url,
+      localUrl,
+      link: publicLink ? publicLink.kind : null,
+      title: spec.title,
+      token,
+      startedAt: new Date().toISOString(),
+    });
   } catch (err) {
     server.close();
+    process.removeListener('exit', releaseClaimOnExit);
     claim.release();
     throw err;
   }
-  if (publicLink) {
-    // Requests through the link are never the owner; the collaborator token in
-    // the URL is what lets the owner's browsers answer and submit.
-    activeShares.collab = true;
-    url = shareUrlFor('collab');
-  }
-  // Remember the port this board last bound, so `rly rescue <id>` can re-serve
-  // on the SAME port — letting a still-open (but disconnected) browser tab
-  // reconnect to its relative /api/* URLs without the user touching anything.
-  if (record.lastPort !== actualPort) {
-    record.lastPort = actualPort;
-    saveBoard(record);
-  }
-  saveRunning({
-    id: record.id,
-    pid: process.pid,
-    port: actualPort,
-    url,
-    localUrl,
-    link: publicLink ? publicLink.kind : null,
-    title: spec.title,
-    token,
-    startedAt: new Date().toISOString(),
-  });
-
   let timer = null;
   // The detached server's timeout is SOFT (keepAliveOnTimeout): at the deadline
   // we hand a `timeout` result back to the waiting agent (so `rly wait` returns
@@ -593,9 +611,15 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
   if (timeoutSec > 0) {
     timer = setTimeout(keepAliveOnTimeout ? softTimeout : () => finish({ status: 'timeout' }), timeoutSec * 1000);
   }
-  const onSignal = () => finish({ status: 'cancelled' });
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
+  const onStop = () => finish({ status: 'cancelled' });
+  const onTerminate = () => {
+    if (!keepAliveOnTimeout || publicLink?.kind !== 'devlink') return onStop();
+    if (finished) return;
+    finished = true;
+    closeServer(null, { suspend: true });
+  };
+  process.on('SIGINT', onStop);
+  process.on('SIGTERM', onTerminate);
 
   // Build + persist a result object onto the record (read cross-process by
   // `rly wait` / `rly result`). Does NOT touch the server lifecycle.
@@ -630,29 +654,28 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
       result.draft = record.draft;
     }
     record.result = result;
-    saveBoard(record);
+    saveOwnedBoard();
     return result;
   }
 
   // Tear the HTTP server down after a short grace (so the success page renders
   // and auto-closes first). The result is assumed already persisted.
-  function closeServer(result) {
-    removeRunning(record.id, process.pid);
-    process.removeListener('exit', releaseClaimOnExit);
-    claim.release();
-    if (publicLink) publicLink.release();
+  function closeServer(result, { suspend = false } = {}) {
     if (timer) clearTimeout(timer);
-    process.removeListener('SIGINT', onSignal);
-    process.removeListener('SIGTERM', onSignal);
-    setTimeout(() => {
-      try {
-        server.closeAllConnections?.();
-      } catch {
-        // best effort
-      }
-      server.close(() => resolveDone(result));
-      setTimeout(() => resolveDone(result), 1500).unref();
-    }, 600);
+    const closeGrace = setTimeout(() => server.closeAllConnections?.(), 600);
+    closeGrace.unref();
+    server.close(() => {
+      clearTimeout(closeGrace);
+      process.removeListener('SIGINT', onStop);
+      process.removeListener('SIGTERM', onTerminate);
+      resolveDone(result);
+    });
+    if (claim.owns()) {
+      removeRunning(record.id, process.pid);
+      if (!suspend) publicLink?.release();
+      claim.release();
+    }
+    process.removeListener('exit', releaseClaimOnExit);
   }
 
   // Terminal finish (submit / acknowledge / explicit cancel): persist the
@@ -660,20 +683,31 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
   // server. A late submit after a soft timeout lands here and overwrites the
   // earlier `timeout` result with `submitted` (re-firing the push-wake).
   function finish(partial) {
-    if (finished) return;
+    if (finished) return null;
+    if (!claim.owns()) {
+      finished = true;
+      closeServer(null, { suspend: true });
+      return null;
+    }
+    const result = persistResult(partial);
     finished = true;
     status = partial.status;
-    const result = persistResult(partial);
     runOnResult(record.onResult, result, { quiet });
     closeServer(result);
+    return result;
   }
 
   // SOFT timeout — hand a `timeout` result to the agent but keep the board live
   // and submittable. The agent's `rly wait` returns now; the user can carry on.
   function softTimeout() {
     if (finished || softTimedOut) return;
-    softTimedOut = true;
+    if (!claim.owns()) {
+      finished = true;
+      closeServer(null, { suspend: true });
+      return;
+    }
     const result = persistResult({ status: 'timeout' });
+    softTimedOut = true;
     runOnResult(record.onResult, result, { quiet });
   }
 

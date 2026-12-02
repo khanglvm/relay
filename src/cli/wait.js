@@ -1,5 +1,5 @@
 // rly wait and rly result: block for a board's answer, or read it.
-import { controlUrl, isAlive, loadBoard, loadRunning } from '../store.js';
+import { controlUrl, isRunning, loadBoard, loadRunning } from '../store.js';
 import { CliError, sleep } from '../util.js';
 import { DEFAULT_WAIT_TIMEOUT_SEC } from './context.js';
 import { exitCodeFor, mustLoad, printJson, printResult, runNotifyCmd } from './io.js';
@@ -45,7 +45,7 @@ export async function cmdWait(args) {
       return finishResult(record.result);
     }
     const running = loadRunning(id);
-    if (!running || !isAlive(running.pid)) {
+    if (!running || !isRunning(running)) {
       await sleep(700); // the result write may be racing the process exit
       const again = loadBoard(id);
       if (again?.result?.finishedAt) {
@@ -65,7 +65,7 @@ export async function cmdWait(args) {
 
   // Deadline hit while the board is still OPEN. Fetch presence (cheaply).
   const running = loadRunning(id);
-  const presence = running && isAlive(running.pid) ? await fetchPresence(controlUrl(running)) : null;
+  const presence = running && isRunning(running) ? await fetchPresence(controlUrl(running)) : null;
 
   // --while-active: if the user is present + recently active, EXTEND and keep
   // waiting (repeat indefinitely while they stay active).
@@ -106,7 +106,7 @@ async function cmdWaitLoop(id, deadline, opts) {
       return finishResult(record.result);
     }
     const running = loadRunning(id);
-    if (!running || !isAlive(running.pid)) {
+    if (!running || !isRunning(running)) {
       await sleep(700);
       const again = loadBoard(id);
       if (again?.result?.finishedAt) {
@@ -124,7 +124,7 @@ async function cmdWaitLoop(id, deadline, opts) {
     await sleep(400);
   }
   const running = loadRunning(id);
-  const presence = running && isAlive(running.pid) ? await fetchPresence(controlUrl(running)) : null;
+  const presence = running && isRunning(running) ? await fetchPresence(controlUrl(running)) : null;
   if (
     whileActive &&
     presence &&
@@ -158,7 +158,7 @@ export async function cmdResult(args) {
     return exitCodeFor(record.result.status);
   }
   const running = loadRunning(record.id);
-  if (running && isAlive(running.pid)) {
+  if (running && isRunning(running)) {
     // While open, expose the real-time autosaved draft so agents can peek, plus
     // best-effort presence (whether the user is still viewing/focused/active).
     const out = { status: 'open', boardId: record.id, url: running.url, draft: record.draft ?? null, sideReviews };
