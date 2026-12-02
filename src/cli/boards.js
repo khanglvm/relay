@@ -130,7 +130,9 @@ export async function cmdRescue(args) {
     const replies = parseJson(readFileOrThrow(args.replies), args.replies);
     seedAgentReplies(record, replies);
   }
-  return runOrDetach(record, { ...args, port: record.lastPort, open: args.open === true });
+  // Serve detached and print the url, so an agent's shell is not held until the
+  // board ends; --wait keeps the server in this process like `rly ask`.
+  return runOrDetach(record, { ...args, port: record.lastPort, open: args.open === true, detach: args.wait !== true });
 }
 
 export async function cmdReuse(args) {

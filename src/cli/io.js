@@ -1,13 +1,14 @@
 // What every command needs: output, spec input, loading a board and detaching a server.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { envFileRoots, expandHome } from '../file-access.js';
 import { linkSetting, loadConfig, serializeLink } from '../link.js';
 import { autoOpenDefault } from '../open.js';
 import { runBoard } from '../server/index.js';
 import { assertSpecReady, questionFromInline } from '../spec/index.js';
-import { HOME, loadBoard, loadRunning, saveBoard, saveResultFile } from '../store.js';
+import { HOME, isAlive, loadBoard, loadRunning, saveBoard, saveResultFile } from '../store.js';
 import { CliError, pollFor } from '../util.js';
 import { BIN, DEFAULT_BOARD_TIMEOUT_SEC } from './context.js';
 
@@ -155,10 +156,26 @@ export function readFileOrThrow(p) {
   }
 }
 
+/** A port nothing listens on right now, for a server whose command line must name it. */
+function pickFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '0.0.0.0', () => {
+      const { port } = /** @type {net.AddressInfo} */ (probe.address());
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
 export async function runOrDetach(record, args) {
   await assertSpecReady(record.spec);
   const timeoutSec = args.timeout !== undefined ? Math.max(0, Number.parseInt(args.timeout, 10) || 0) : DEFAULT_BOARD_TIMEOUT_SEC;
-  const port = args.port !== undefined ? Number.parseInt(args.port, 10) || 0 : 0;
+  let port = args.port !== undefined ? Number.parseInt(args.port, 10) || 0 : 0;
+  // A link provider such as Devlink saves this server's command line and runs it
+  // again when the server is gone and its URL is visited. `--port 0` would then
+  // bind a different port than the URL's, so the restart could never be reached.
+  if (args.detach && port === 0) port = await pickFreePort();
   const open = args.open === true || (args.open !== false && autoOpenDefault());
   const link = linkSetting({ args, config: loadConfig(HOME) });
 
@@ -187,7 +204,11 @@ export async function runOrDetach(record, args) {
     child.unref();
     // A link setting adds a link-provider round trip before the board is announced.
     const startSec = link.mode === 'off' ? 8 : 40;
-    const info = await pollFor(() => loadRunning(record.id), startSec * 1000);
+    // A leftover entry of a dead server is not this server announcing itself.
+    const info = await pollFor(() => {
+      const running = loadRunning(record.id);
+      return running && isAlive(running.pid) ? running : null;
+    }, startSec * 1000);
     if (!info) throw new CliError(`board ${record.id} failed to start (no server after ${startSec}s).`, 1);
     printJson({
       status: 'open',

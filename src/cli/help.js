@@ -48,9 +48,10 @@ USAGE
   rly open [id]                       re-open the browser tab of a running board
   rly reopen <id> [--replies f.json]  serve a saved board again, prefilled with saved answers
                                       (--replies [{annotationId,text}] = agent answers to element comments)
-  rly rescue <id> [--open]            re-serve a board on its ORIGINAL port so a still-open but
+  rly rescue <id> [--open] [--wait]   re-serve a board on its ORIGINAL port so a still-open but
                                       disconnected browser tab auto-reconnects & re-saves (no new tab
-                                      unless --open). Use when a tab shows "connection lost".
+                                      unless --open). Serves detached and prints the url; --wait keeps
+                                      it in this process. Use when a tab shows "connection lost".
   rly reuse <id> [--dump]             re-run a past board as a new board (--dump prints its spec)
   rly update <id> --file spec.json    live-mutate a RUNNING board (or --title/--intro/-q); page reloads;
                                       files are read under the roots the board was created with

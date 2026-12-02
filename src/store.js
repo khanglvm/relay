@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { pruneBoards, resolveRetentionDays } from './retention.js';
 
 // All state lives under one dir so multiple boards/instances never collide.
@@ -176,9 +177,51 @@ export function controlUrl(running) {
   return running.localUrl || running.url;
 }
 
-export function removeRunning(id) {
+/**
+ * Drops a board's running entry. With `ownerPid` the entry goes only when that
+ * server wrote it, so a server that is closing never erases the entry of
+ * another live server of the same board.
+ */
+export function removeRunning(id, ownerPid) {
+  if (ownerPid !== undefined && loadRunning(id)?.pid !== ownerPid) return;
   try {
     fs.unlinkSync(runningPath(id));
+  } catch {
+    // already gone
+  }
+}
+
+const claimPath = (id) => path.join(RUNNING_DIR, `${id}.claim`);
+
+/**
+ * Takes the right to serve a board, so two servers never run one board: a
+ * second one would share its record, and stopping either would cancel it.
+ * The claim is an exclusive file naming the server's pid; one left by a dead
+ * process is taken over.
+ * @returns {{ release: () => void }}
+ * @throws {Error} when another live process already serves the board
+ */
+export function claimBoard(id, pid = process.pid) {
+  ensureDirs();
+  const file = claimPath(id);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.writeFileSync(file, String(pid), { flag: 'wx' });
+      return { release: () => releaseClaim(file, pid) };
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      const holder = Number.parseInt(fs.readFileSync(file, 'utf8'), 10);
+      if (holder === pid) return { release: () => releaseClaim(file, pid) };
+      if (isAlive(holder)) throw new Error(`board ${id} is already served by process ${holder}.`);
+      try { fs.unlinkSync(file); } catch { /* another starter removed it first */ }
+    }
+  }
+  throw new Error(`board ${id} is being started by another process.`);
+}
+
+function releaseClaim(file, pid) {
+  try {
+    if (Number.parseInt(fs.readFileSync(file, 'utf8'), 10) === pid) fs.unlinkSync(file);
   } catch {
     // already gone
   }
@@ -201,12 +244,21 @@ export function savePref(patch) {
   writeFileAtomic(prefPath(), JSON.stringify({ ...loadPref(), ...patch }, null, 2));
 }
 
+/**
+ * Whether `pid` is a running process. A zombie (killed, but its parent has not
+ * collected it, as with an app Devlink started and killed) still answers a
+ * signal, so it is checked by state and counts as gone.
+ */
 export function isAlive(pid) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
+  }
+  try {
+    return !execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().startsWith('Z');
+  } catch {
+    return true; // no ps (Windows) or the process just exited: the signal check stands
   }
 }
 

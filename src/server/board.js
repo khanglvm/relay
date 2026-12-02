@@ -6,7 +6,7 @@ import path from 'node:path';
 import { resolveLink } from '../link.js';
 import { openUrl } from '../open.js';
 import { assertSpecReady, cleanAnswers } from '../spec/index.js';
-import { loadBoard, removeRunning, saveBoard, saveBoardArtifact, savePref, saveRunning } from '../store.js';
+import { claimBoard, loadBoard, removeRunning, saveBoard, saveBoardArtifact, savePref, saveRunning } from '../store.js';
 import { SHARE_STATE_VERSION, pruneReviewDrafts, reviewSessionCookie, reviewSessionId, sideReviewState } from './reviews.js';
 import { buildLockedPage, buildPage, shareHost } from './page.js';
 import { isDirectLocalRequest, readBody, sameOrigin, sendDataImage, sendFromDir, sendHtml, sendHtmlBlock, sendJs, sendJson } from './http.js';
@@ -24,6 +24,12 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
   const record = loadBoard(id);
   if (!record) throw new Error(`board ${id} not found`);
   const spec = record.spec;
+
+  // One live server per board: the record, the result and the running entry are
+  // shared, so a second server would cancel the first one's board when stopped.
+  const claim = claimBoard(id);
+  const releaseClaimOnExit = () => claim.release();
+  process.once('exit', releaseClaimOnExit);
 
   // Reopening a finished board: seed the draft from its last submitted answers
   // (so the page prefills them), archive the old result, and go back to "open"
@@ -548,6 +554,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
     publicLink = await resolveLink(link, actualPort);
   } catch (err) {
     server.close();
+    claim.release();
     throw err;
   }
   if (publicLink) {
@@ -630,7 +637,9 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
   // Tear the HTTP server down after a short grace (so the success page renders
   // and auto-closes first). The result is assumed already persisted.
   function closeServer(result) {
-    removeRunning(record.id);
+    removeRunning(record.id, process.pid);
+    process.removeListener('exit', releaseClaimOnExit);
+    claim.release();
     if (publicLink) publicLink.release();
     if (timer) clearTimeout(timer);
     process.removeListener('SIGINT', onSignal);

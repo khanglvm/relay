@@ -1,5 +1,13 @@
 # Changelog
 
+### 0.28.2
+
+Fixed
+- A detached board served through a link provider such as Devlink could not be restarted. The provider saves the server's command line, which said `--port 0`, so a restart bound a random port that the saved URL never reached, and the provider killed it after its wake timeout. A detached server now names its real port.
+- Two servers could run one board (a provider restart plus `rly reopen`). A server now claims its board first and a second one exits with "already served"; a closing server removes only its own running entry, so stopping one no longer cancels the other.
+- A server killed but not yet collected by its parent (a zombie) counted as running, so `reopen`, `rescue` and the detach start check reported a dead board as open. It now counts as gone.
+- `rly rescue` serves detached and prints the board url. It used to hold the caller's shell until the board ended with nothing on stdout; `--wait` keeps the old behaviour.
+
 ### 0.28.1
 
 Fixed
