@@ -78,13 +78,6 @@ function request(port, url, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
-test('a detached server names its real port on its command line', () => {
-  const info = detachedBoard();
-  const { pid, port } = loadRunning(info.boardId);
-  assert.ok(port > 0);
-  assert.match(commandLine(pid), new RegExp(`--port ${port}\\b`));
-});
-
 test('concurrent starters elect one server, including after an interrupted claim', { timeout: 6000 }, async (t) => {
   const { id } = savedBoard();
   fs.writeFileSync(path.join(RUNNING, `${id}.claim`), '');
@@ -204,9 +197,10 @@ test('a restart keeps the published URL and original collaborator token', async 
   const base = 'https://relay.example.test:{port}';
   const info = detachedBoard(['--public-url', base]);
   const old = loadRunning(info.boardId);
+  assert.match(commandLine(old.pid), /--port 0\b/);
   process.kill(old.pid, 'SIGKILL');
   await until(() => !isAlive(old.pid));
-  const restarted = serve(t, info.boardId, info.port, ['--link', base]);
+  const restarted = serve(t, info.boardId, 0, ['--link', base]);
   const running = await until(() => loadRunning(info.boardId)?.pid === restarted.child.pid && loadRunning(info.boardId));
   assert.equal(running.url, info.url);
   const original = new URL(info.url);

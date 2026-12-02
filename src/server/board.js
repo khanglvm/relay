@@ -561,7 +561,7 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
         resolve();
       });
     };
-    bind(port, true);
+    bind(port || (keepAliveOnTimeout ? record.lastPort : 0) || 0, true);
   }).catch((err) => {
     process.removeListener('exit', releaseClaimOnExit);
     claim.release();
@@ -571,16 +571,17 @@ export async function runBoard({ id, port = 0, open = true, timeoutSec = 86400, 
   const localUrl = `http://127.0.0.1:${actualPort}/`;
   url = localUrl;
   try {
+    // A provider restart can replay --port 0 before publication returns.
+    if (record.lastPort !== actualPort) {
+      record.lastPort = actualPort;
+      saveOwnedBoard();
+    }
     publicLink = await resolveLink(link, actualPort);
     if (!claim.owns()) throw new Error(`board ${id} lost its serving claim`);
-    const portChanged = record.lastPort !== actualPort;
-    record.lastPort = actualPort;
     if (publicLink) {
       activeShares.collab = true;
       url = shareUrlFor('collab');
       persistShareState();
-    } else if (portChanged) {
-      saveOwnedBoard();
     }
     saveRunning({
       id: record.id,

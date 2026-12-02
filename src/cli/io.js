@@ -1,7 +1,6 @@
 // What every command needs: output, spec input, loading a board and detaching a server.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { envFileRoots, expandHome } from '../file-access.js';
 import { linkSetting, loadConfig, serializeLink } from '../link.js';
@@ -157,26 +156,10 @@ export function readFileOrThrow(p) {
   }
 }
 
-/** A port nothing listens on right now, for a server whose command line must name it. */
-function pickFreePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '0.0.0.0', () => {
-      const { port } = /** @type {net.AddressInfo} */ (probe.address());
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
 export async function runOrDetach(record, args) {
   await assertSpecReady(record.spec);
   const timeoutSec = args.timeout !== undefined ? Math.max(0, Number.parseInt(args.timeout, 10) || 0) : DEFAULT_BOARD_TIMEOUT_SEC;
-  let port = args.port !== undefined ? Number.parseInt(args.port, 10) || 0 : 0;
-  // A link provider such as Devlink saves this server's command line and runs it
-  // again when the server is gone and its URL is visited. `--port 0` would then
-  // bind a different port than the URL's, so the restart could never be reached.
-  if (args.detach && port === 0) port = await pickFreePort();
+  const port = args.port !== undefined ? Number.parseInt(args.port, 10) || 0 : 0;
   const open = args.open === true || (args.open !== false && autoOpenDefault());
   const link = linkSetting({ args, config: loadConfig(HOME) });
 

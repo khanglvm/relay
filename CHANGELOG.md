@@ -1,5 +1,11 @@
 # Changelog
 
+### 0.28.4
+
+Fixed
+- Bind detached boards directly to an available port and reuse that port when the link provider restarts the server.
+- Distinguish processes that reuse the same PID within one second on macOS and Linux.
+
 ### 0.28.3
 
 Fixed
